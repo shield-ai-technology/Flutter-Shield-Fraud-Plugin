@@ -174,25 +174,30 @@ dependencies {
       assert.strictEqual(result.reason, 'Version already matches');
     });
 
-    it('should update iOS podspec dependency version', () => {
-      const podspecPath = path.join(tmpDir, 'flutter_shieldfraud.podspec');
-      const samplePodspec = `
-Pod::Spec.new do |s|
-  s.name             = 'flutter_shieldfraud'
-  s.dependency 'Flutter'
-  s.dependency "ShieldFraud", "= 2.0.0"
-  s.platform = :ios, '12.0'
-end
-`;
-      fs.writeFileSync(podspecPath, samplePodspec);
+    it('should update the iOS SDK through the SPM version setter', async () => {
+      const { makeFixture, fakeRun, fakeFetch } = require('./fixtures/ios-sdk-fixture');
+      const files = makeFixture(tmpDir);
 
-      const result = updateIosVersion(podspecPath, '2.0.1');
+      const result = await updateIosVersion('2.3.0', { files, run: fakeRun, fetchImpl: fakeFetch, log: () => {} });
       assert.strictEqual(result.updated, true);
-      assert.strictEqual(result.oldVersion, '2.0.0');
-      assert.strictEqual(result.newVersion, '2.0.1');
+      assert.strictEqual(result.oldVersion, '2.2.0');
+      assert.strictEqual(result.newVersion, '2.3.0');
+      assert.strictEqual(result.pluginVersion, '2.7.0');
+      assert.ok(fs.readFileSync(files.packageSwift, 'utf-8').includes('let shieldFraudVersion: Version = "2.3.0"'));
 
-      const updatedFile = fs.readFileSync(podspecPath, 'utf-8');
-      assert.ok(updatedFile.includes('s.dependency "ShieldFraud", "= 2.0.1"'));
+      const again = await updateIosVersion('2.3.0', { files, run: fakeRun, fetchImpl: fakeFetch, log: () => {} });
+      assert.strictEqual(again.updated, false);
+      assert.strictEqual(again.reason, 'Version already matches');
+
+      const { changedFiles } = require('../update-and-run');
+      assert.ok(changedFiles.has(files.packageSwift));
+      assert.ok(changedFiles.has(files.pubspec));
+      changedFiles.clear();
+    });
+
+    it('should skip the iOS SDK update when no version is given', async () => {
+      const result = await updateIosVersion(undefined);
+      assert.strictEqual(result.updated, false);
     });
 
     it('should clean Podfile.lock when present', () => {
