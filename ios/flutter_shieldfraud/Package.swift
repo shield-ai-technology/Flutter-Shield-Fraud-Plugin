@@ -12,10 +12,14 @@ let shieldFraudVersion: Version = "2.2.0"
 // (the default from Flutter 3.44). `FlutterFramework` is provided by Flutter
 // 3.41+. Apps on older Flutter versions, or with SwiftPM disabled, use
 // ../flutter_shieldfraud.podspec through CocoaPods instead.
+//
+// iOS 13.0 here (not ShieldFraud's 12.0): Flutter 3.41+ itself requires iOS 13,
+// and Flutter 3.41.x's generated FlutterFramework package declares .iOS("13.0"),
+// so 12.0 fails package resolution. The podspec keeps 12.0 for older Flutter.
 let package = Package(
     name: "flutter_shieldfraud",
     platforms: [
-        .iOS("12.0")
+        .iOS("13.0")
     ],
     products: [
         .library(name: "flutter-shieldfraud", targets: ["flutter_shieldfraud"])
