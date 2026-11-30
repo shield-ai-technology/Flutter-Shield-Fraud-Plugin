@@ -17,6 +17,9 @@
  * and lib/generated/plugin_version_info.dart. Re-running with the same SDK
  * version bumps nothing. Add the CHANGELOG.md entry by hand.
  *
+ * A version lower than the current pin is refused, so an SDK rollback cannot
+ * bump the plugin by accident. Pass --allow-downgrade to do it on purpose.
+ *
  * Before anything is written, the script checks that the release is complete:
  * the version is tagged in shieldfraud-spm, the tag's Package.swift can be
  * parsed, and the binary it points to downloads and matches its SHA-256
@@ -152,6 +155,12 @@ const parseSpmManifest = (manifest) => {
   return { url, checksum };
 };
 
+// Negative when `a` is lower than `b`, 0 when equal, positive when higher.
+const compareVersions = (a, b) => {
+  const [x, y] = [a, b].map((v) => v.split('.').map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+
 // 'major' | 'minor' | 'patch': the highest semver part that differs.
 const bumpLevel = (from, to) => {
   const [a, b] = [from, to].map((v) => v.split('.').map(Number));
@@ -186,7 +195,13 @@ const replacePin = (content, pattern, value, label) => {
  */
 const setIosSdkVersion = async (
   version,
-  { files = FILES, run = execFileSync, fetchImpl = globalThis.fetch, log = console.log } = {}
+  {
+    files = FILES,
+    run = execFileSync,
+    fetchImpl = globalThis.fetch,
+    log = console.log,
+    allowDowngrade = false,
+  } = {}
 ) => {
   if (!VERSION_PATTERN.test(version || '')) {
     throw new Error(`Invalid version "${version}". Expected X.Y.Z, e.g. 2.3.0.`);
@@ -208,6 +223,13 @@ const setIosSdkVersion = async (
     .map((key) => [key, read(files[key])]);
   for (const [key, content] of otherPluginFiles) {
     readPin(content, PLUGIN_VERSION_PINS[key], `plugin version in ${path.basename(files[key])}`);
+  }
+
+  if (!allowDowngrade && compareVersions(version, previousSdk) < 0) {
+    throw new Error(
+      `${version} is lower than the current iOS SDK version ${previousSdk}. ` +
+        'Pass --allow-downgrade to downgrade on purpose.'
+    );
   }
 
   if (previousSdk === version && swiftSdk === version && config.iosVersion === version) {
@@ -269,15 +291,27 @@ module.exports = {
   fetchManifest,
   verifyBinary,
   parseSpmManifest,
+  SPM_URL,
+  compareVersions,
   bumpLevel,
   bumpVersion,
   setIosSdkVersion,
 };
 
 if (require.main === module) {
-  const version = process.argv[2];
-  setIosSdkVersion(version).catch((error) => {
-    console.error(`[set-ios-sdk-version] ${error.message}`);
-    process.exit(1);
-  });
+  const args = process.argv.slice(2);
+  const version = args.find((arg) => !arg.startsWith('--'));
+  setIosSdkVersion(version, { allowDowngrade: args.includes('--allow-downgrade') })
+    .then(({ written }) => {
+      if (written.length === 0) return;
+      console.log(
+        '\nNext: add the CHANGELOG.md entry, then run `node scripts/update-and-run.js --platform=ios` ' +
+          '(fresh pod install, build and run of the example).'
+      );
+    })
+    .catch((error) => {
+      console.error(`[set-ios-sdk-version] ${error.message}`);
+      console.error('Usage: node scripts/set-ios-sdk-version.js <X.Y.Z> [--allow-downgrade]');
+      process.exit(1);
+    });
 }

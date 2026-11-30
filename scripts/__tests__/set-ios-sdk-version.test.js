@@ -14,6 +14,8 @@ const {
   PLUGIN_VERSION_PINS,
   assertSpmTagExists,
   parseSpmManifest,
+  SPM_URL,
+  compareVersions,
   bumpLevel,
   bumpVersion,
   setIosSdkVersion,
@@ -71,6 +73,12 @@ describe('set-ios-sdk-version', () => {
   });
 
   describe('version helpers', () => {
+    it('compares versions numerically', () => {
+      assert.ok(compareVersions('2.10.0', '2.9.0') > 0);
+      assert.ok(compareVersions('2.2.0', '2.3.0') < 0);
+      assert.strictEqual(compareVersions('2.2.0', '2.2.0'), 0);
+    });
+
     it('bumps the plugin by the level of the SDK change', () => {
       assert.strictEqual(bumpLevel('2.2.0', '3.0.0'), 'major');
       assert.strictEqual(bumpLevel('2.2.0', '2.3.0'), 'minor');
@@ -182,6 +190,26 @@ describe('set-ios-sdk-version', () => {
       );
     });
 
+    it('refuses an SDK downgrade before any network call and writes nothing', async () => {
+      await setIosSdkVersion('2.3.0', { files, ...quiet });
+      const before = Object.values(files).map((f) => fs.readFileSync(f, 'utf8'));
+      const callsBefore = { ...calls };
+      await assert.rejects(
+        setIosSdkVersion('2.2.0', { files, ...quiet }),
+        /2\.2\.0 is lower than the current iOS SDK version 2\.3\.0\. Pass --allow-downgrade/
+      );
+      assert.deepStrictEqual(Object.values(files).map((f) => fs.readFileSync(f, 'utf8')), before);
+      assert.deepStrictEqual(calls, callsBefore);
+    });
+
+    it('downgrades the SDK when allowDowngrade is set', async () => {
+      await setIosSdkVersion('2.3.0', { files, ...quiet });
+      const res = await setIosSdkVersion('2.2.0', { files, ...quiet, allowDowngrade: true });
+      assert.strictEqual(res.sdk, '2.2.0');
+      assert.strictEqual(res.checksum, CHECKSUM_220);
+      assert.match(fs.readFileSync(files.packageSwift, 'utf8'), /Version = "2\.2\.0"/);
+    });
+
     it('writes nothing for an invalid or untagged version', async () => {
       const before = Object.values(files).map((f) => fs.readFileSync(f, 'utf8'));
       await assert.rejects(setIosSdkVersion('2.3', { files, ...quiet }), /Invalid version/);
@@ -214,6 +242,19 @@ describe('set-ios-sdk-version', () => {
       const url = pin(FILES.rubyHelper, SDK_PINS.rubyUrl);
       assert.ok(url.endsWith(`shield-ios-swift-${ruby.replace(/\./g, '-')}.zip`), `URL ${url} is not for ${ruby}`);
       assert.match(pin(FILES.rubyHelper, SDK_PINS.rubyChecksum), /^[0-9a-f]{64}$/);
+    });
+
+    it('resolves ShieldFraud through SPM only (no ShieldFraud CocoaPod)', () => {
+      const podspec = read(FILES.podspec);
+      assert.doesNotMatch(podspec, /s\.dependency\s+["']ShieldFraud["']/);
+      assert.match(podspec, /s\.vendored_frameworks\s*=\s*ShieldFraudSDK\.xcframework/);
+      const swift = read(FILES.packageSwift);
+      assert.match(swift, /\.product\(name: "ShieldFraud", package: "shieldfraud-spm"\)/);
+      assert.match(swift, /exact: shieldFraudVersion/);
+    });
+
+    it('checks the same repository that Package.swift depends on', () => {
+      assert.ok(read(FILES.packageSwift).includes(`url: "${SPM_URL}"`), `Package.swift does not use ${SPM_URL}`);
     });
 
     it('uses one plugin version everywhere', () => {
