@@ -18,6 +18,7 @@ const {
   compareVersions,
   bumpLevel,
   bumpVersion,
+  bumpPluginVersion,
   setIosSdkVersion,
 } = require('../set-ios-sdk-version');
 const { calls, CHECKSUM_220, CHECKSUM_230, MANIFESTS, makeFixture, fakeRun, fakeFetch } = require('./fixtures/ios-sdk-fixture');
@@ -88,6 +89,23 @@ describe('set-ios-sdk-version', () => {
       assert.strictEqual(bumpVersion('2.6.0', 'patch'), '2.6.1');
     });
 
+    it('bumps the plugin for an Android SDK change by the same level', () => {
+      const result = bumpPluginVersion('2.9.1', '2.10.0', { files });
+      assert.deepStrictEqual([result.previousPlugin, result.plugin], ['2.6.0', '2.7.0']);
+      for (const key of ['pubspec', 'podspec', 'gradle', 'versionInfo']) {
+        assert.ok(fs.readFileSync(files[key], 'utf8').includes('2.7.0'), `${key} not bumped`);
+      }
+      assert.strictEqual(result.written.length, 4);
+    });
+
+    it('does not bump the plugin for an Android downgrade, same version or non X.Y.Z version', () => {
+      for (const [from, to] of [['2.9.1', '2.9.0'], ['2.9.1', '2.9.1'], ['2.9.1', '3.0.0-alpha'], ['1.5.0-rc1', '1.6.0']]) {
+        const result = bumpPluginVersion(from, to, { files });
+        assert.strictEqual(result.plugin, '2.6.0', `${from} -> ${to}`);
+        assert.deepStrictEqual(result.written, []);
+      }
+    });
+
     it('fails clearly when the SPM tag does not exist', () => {
       assert.throws(() => assertSpmTagExists('9.9.9', { run: fakeRun }), /not tagged/);
       assert.throws(
@@ -156,6 +174,28 @@ describe('set-ios-sdk-version', () => {
       fs.writeFileSync(files.pubspec, 'name: flutter_shieldfraud\nversion: 2.6.0+12\n');
       await setIosSdkVersion('2.3.0', { files, ...quiet });
       assert.strictEqual(fs.readFileSync(files.pubspec, 'utf8'), 'name: flutter_shieldfraud\nversion: 2.7.0+12\n');
+    });
+
+    it('keeps a build suffix in plugin_version_info.dart when bumping', async () => {
+      fs.writeFileSync(files.pubspec, 'name: flutter_shieldfraud\nversion: 2.6.0+12\n');
+      fs.writeFileSync(files.versionInfo, "    static const String pluginVersion = '2.6.0+12';\n");
+      const result = await setIosSdkVersion('2.3.0', { files, ...quiet });
+      assert.strictEqual(result.plugin, '2.7.0');
+      assert.strictEqual(fs.readFileSync(files.versionInfo, 'utf8'), "    static const String pluginVersion = '2.7.0+12';\n");
+    });
+
+    it('bumps the plugin once when another SDK change already bumped it from the same base', async () => {
+      bumpPluginVersion('2.9.1', '2.9.2', { files, base: '2.6.0' }); // Android patch: 2.6.0 -> 2.6.1
+      const result = await setIosSdkVersion('2.3.0', { files, ...quiet, pluginBase: '2.6.0' }); // iOS minor
+      assert.strictEqual(result.plugin, '2.7.0');
+      assert.match(fs.readFileSync(files.pubspec, 'utf8'), /^version: 2\.7\.0$/m);
+    });
+
+    it('does not bump the plugin again when the other SDK change was the larger one', async () => {
+      bumpPluginVersion('2.9.1', '2.10.0', { files, base: '2.6.0' }); // Android minor: 2.6.0 -> 2.7.0
+      const result = await setIosSdkVersion('2.3.0', { files, ...quiet, pluginBase: '2.6.0' }); // iOS minor too
+      assert.strictEqual(result.plugin, '2.7.0');
+      assert.match(fs.readFileSync(files.gradle, 'utf8'), /^version '2\.7\.0'$/m);
     });
 
     it('rejects a tag whose binary is not uploaded yet, writing nothing', async () => {

@@ -15,7 +15,10 @@
  * (SDK 2.2.0 -> 2.3.0 bumps the plugin 2.6.0 -> 2.7.0; a patch SDK release
  * bumps the plugin patch) in pubspec.yaml, the podspec, android/build.gradle
  * and lib/generated/plugin_version_info.dart. Re-running with the same SDK
- * version bumps nothing. Add the CHANGELOG.md entry by hand.
+ * version bumps nothing. Add the CHANGELOG.md entry by hand. Android SDK
+ * changes bump the plugin the same way (bumpPluginVersion, used by
+ * scripts/update-and-run.js); when both change in one run the plugin is bumped
+ * once, by the larger level.
  *
  * A version lower than the current pin is refused, so an SDK rollback cannot
  * bump the plugin by accident. Pass --allow-downgrade to do it on purpose.
@@ -59,7 +62,8 @@ const PLUGIN_VERSION_PINS = {
   pubspec: /^(version:[ \t]*)(\d+\.\d+\.\d+)((?:\+[0-9A-Za-z.-]+)?[ \t]*)$/m,
   podspec: /(s\.version\s*=\s*')(\d+\.\d+\.\d+)(')/,
   gradle: /^(version\s+')(\d+\.\d+\.\d+)(')/m,
-  versionInfo: /(pluginVersion = ')(\d+\.\d+\.\d+)(')/,
+  // lib/generate_version.dart copies the full pubspec version, `+build` included.
+  versionInfo: /(pluginVersion = ')(\d+\.\d+\.\d+)((?:\+[0-9A-Za-z.-]+)?')/,
 };
 
 // Throws unless `version` is an existing tag in the shieldfraud-spm repository.
@@ -187,6 +191,59 @@ const replacePin = (content, pattern, value, label) => {
   return content.replace(pattern, (_, pre, _old, post) => `${pre}${value}${post}`);
 };
 
+// Reads the plugin version from pubspec.yaml and checks that every other file
+// that pins it can be updated. Returns { previous, contents: Map<file, content> }.
+const readPluginVersion = (files, read = (file) => fs.readFileSync(file, 'utf8')) => {
+  const contents = new Map();
+  let previous;
+  for (const key of Object.keys(PLUGIN_VERSION_PINS)) {
+    if (key !== 'pubspec' && !fs.existsSync(files[key])) continue;
+    const content = read(files[key]);
+    const value = readPin(content, PLUGIN_VERSION_PINS[key], `plugin version in ${path.basename(files[key])}`);
+    if (key === 'pubspec') previous = value;
+    contents.set(key, content);
+  }
+  return { previous, contents };
+};
+
+// Plugin version after a native SDK change of `level`, counted from `base`
+// (default: the current version). When it is not higher than the current version
+// the plugin is left alone, so an Android and an iOS SDK change in the same run
+// bump the plugin once, by the larger level.
+const nextPluginVersion = (previous, level, base = previous) => {
+  const next = bumpVersion(base, level);
+  return compareVersions(next, previous) > 0 ? next : previous;
+};
+
+const pluginVersionWrites = (files, contents, plugin) =>
+  [...contents].map(([key, content]) => [
+    files[key],
+    replacePin(content, PLUGIN_VERSION_PINS[key], plugin, `plugin version in ${path.basename(files[key])}`),
+  ]);
+
+/**
+ * Bumps the plugin version for a native SDK change from `fromSdk` to `toSdk`
+ * (used for Android SDK changes; iOS changes go through setIosSdkVersion).
+ * Nothing changes unless both are X.Y.Z and `toSdk` is higher. Returns
+ * { previousPlugin, plugin, written }.
+ */
+const bumpPluginVersion = (fromSdk, toSdk, { files = FILES, base } = {}) => {
+  const { previous, contents } = readPluginVersion(files);
+  const unchanged = { previousPlugin: previous, plugin: previous, written: [] };
+  if (![fromSdk, toSdk].every((v) => VERSION_PATTERN.test(v || ''))) return unchanged;
+  if (compareVersions(toSdk, fromSdk) <= 0) return unchanged;
+  const plugin = nextPluginVersion(previous, bumpLevel(fromSdk, toSdk), base);
+  if (plugin === previous) return unchanged;
+  const written = [];
+  for (const [file, content] of pluginVersionWrites(files, contents, plugin)) {
+    if (content !== fs.readFileSync(file, 'utf8')) {
+      fs.writeFileSync(file, content);
+      written.push(file);
+    }
+  }
+  return { previousPlugin: previous, plugin, written };
+};
+
 /**
  * Updates all pins to `version`. Network access is injectable for tests.
  * When every SDK pin already names `version`, nothing is fetched or written,
@@ -201,6 +258,7 @@ const setIosSdkVersion = async (
     fetchImpl = globalThis.fetch,
     log = console.log,
     allowDowngrade = false,
+    pluginBase,
   } = {}
 ) => {
   if (!VERSION_PATTERN.test(version || '')) {
@@ -212,18 +270,11 @@ const setIosSdkVersion = async (
   const packageSwift = read(files.packageSwift);
   const ruby = read(files.rubyHelper);
   const config = JSON.parse(read(files.config));
-  const pubspec = read(files.pubspec);
   const previousSdk = readPin(ruby, SDK_PINS.rubyVersion, 'VERSION in shield_sdk.rb');
   const swiftSdk = readPin(packageSwift, SDK_PINS.packageSwift, 'shieldFraudVersion in Package.swift');
   const currentUrl = readPin(ruby, SDK_PINS.rubyUrl, 'URL in shield_sdk.rb');
   const currentChecksum = readPin(ruby, SDK_PINS.rubyChecksum, 'CHECKSUM in shield_sdk.rb');
-  const previousPlugin = readPin(pubspec, PLUGIN_VERSION_PINS.pubspec, 'version in pubspec.yaml');
-  const otherPluginFiles = Object.keys(PLUGIN_VERSION_PINS)
-    .filter((key) => key !== 'pubspec' && fs.existsSync(files[key]))
-    .map((key) => [key, read(files[key])]);
-  for (const [key, content] of otherPluginFiles) {
-    readPin(content, PLUGIN_VERSION_PINS[key], `plugin version in ${path.basename(files[key])}`);
-  }
+  const { previous: previousPlugin, contents: pluginContents } = readPluginVersion(files, read);
 
   if (!allowDowngrade && compareVersions(version, previousSdk) < 0) {
     throw new Error(
@@ -257,10 +308,9 @@ const setIosSdkVersion = async (
 
   let plugin = previousPlugin;
   if (previousSdk !== version) {
-    plugin = bumpVersion(previousPlugin, bumpLevel(previousSdk, version));
-    writes.set(files.pubspec, replacePin(pubspec, PLUGIN_VERSION_PINS.pubspec, plugin, 'version in pubspec.yaml'));
-    for (const [key, content] of otherPluginFiles) {
-      writes.set(files[key], replacePin(content, PLUGIN_VERSION_PINS[key], plugin, `plugin version in ${path.basename(files[key])}`));
+    plugin = nextPluginVersion(previousPlugin, bumpLevel(previousSdk, version), pluginBase);
+    if (plugin !== previousPlugin) {
+      for (const [file, content] of pluginVersionWrites(files, pluginContents, plugin)) writes.set(file, content);
     }
   }
 
@@ -295,6 +345,8 @@ module.exports = {
   compareVersions,
   bumpLevel,
   bumpVersion,
+  bumpPluginVersion,
+  readPluginVersion,
   setIosSdkVersion,
 };
 

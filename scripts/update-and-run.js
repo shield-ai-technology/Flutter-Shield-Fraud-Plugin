@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn, execSync, spawnSync } = require('child_process');
-const { setIosSdkVersion } = require('./set-ios-sdk-version');
+const { setIosSdkVersion, bumpPluginVersion, readPluginVersion, FILES: PLUGIN_FILES } = require('./set-ios-sdk-version');
 
 // Default paths relative to workspace root
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -289,7 +289,13 @@ function parseConfig(options = {}) {
 /**
  * Update Android dependency in build.gradle
  */
-function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion) {
+/**
+ * Update the Shield Android SDK dependency in android/build.gradle. With
+ * `options.pluginFiles`, a higher X.Y.Z SDK version also bumps the plugin
+ * version by the same level (see bumpPluginVersion), counted from
+ * `options.pluginBase` when given.
+ */
+function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion, options = {}) {
   if (!newVersion) return { updated: false, reason: 'No androidVersion specified' };
   if (!fs.existsSync(gradlePath)) {
     throw new Error(`Android build.gradle not found at ${gradlePath}`);
@@ -311,7 +317,15 @@ function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion) {
 
   const updatedContent = content.replace(depRegex, `$1${newVersion}$4`);
   fs.writeFileSync(gradlePath, updatedContent, 'utf-8');
-  return { updated: true, oldVersion, newVersion, content: updatedContent };
+  const result = { updated: true, oldVersion, newVersion, content: updatedContent };
+  if (options.pluginFiles) {
+    const bump = bumpPluginVersion(oldVersion, newVersion, { files: options.pluginFiles, base: options.pluginBase });
+    bump.written.forEach((file) => changedFiles.add(file));
+    result.previousPlugin = bump.previousPlugin;
+    result.pluginVersion = bump.plugin;
+    result.content = fs.readFileSync(gradlePath, 'utf-8');
+  }
+  return result;
 }
 
 /**
@@ -1106,13 +1120,23 @@ async function main() {
     resetOutputJson(OUTPUT_JSON_PATH);
   }
 
+  // Plugin version before this run; Android and iOS SDK changes both bump from it,
+  // so changing both bumps the plugin once.
+  const pluginBase = readPluginVersion(PLUGIN_FILES).previous;
+
   // 2. Apply Android version update
   if (config.androidVersion) {
     console.log(`[ShieldUpdate] Updating Android dependency version to ${config.androidVersion}...`);
     if (!config.isDryRun) {
-      const res = updateAndroidVersion(ANDROID_GRADLE_PATH, config.androidVersion);
+      const res = updateAndroidVersion(ANDROID_GRADLE_PATH, config.androidVersion, {
+        pluginFiles: PLUGIN_FILES,
+        pluginBase,
+      });
       if (res.updated) {
         console.log(`[ShieldUpdate] Updated Android build.gradle (${res.oldVersion} -> ${res.newVersion})`);
+        if (res.pluginVersion !== res.previousPlugin) {
+          console.log(`[ShieldUpdate] Plugin version ${res.previousPlugin} -> ${res.pluginVersion}. Add a CHANGELOG.md entry.`);
+        }
       } else {
         console.log(`[ShieldUpdate] Android build.gradle: ${res.reason}`);
       }
@@ -1125,7 +1149,7 @@ async function main() {
   if (config.iosVersion) {
     console.log(`[ShieldUpdate] Setting ShieldFraud iOS SDK (Swift Package Manager) to ${config.iosVersion}...`);
     if (!config.isDryRun) {
-      const res = await updateIosVersion(config.iosVersion);
+      const res = await updateIosVersion(config.iosVersion, { pluginBase });
       if (res.updated) {
         console.log(`[ShieldUpdate] Updated iOS SDK (${res.oldVersion} -> ${res.newVersion})`);
       } else {

@@ -174,6 +174,24 @@ dependencies {
       assert.strictEqual(result.reason, 'Version already matches');
     });
 
+    it('should bump the plugin version when the Android SDK changes', () => {
+      const { makeFixture } = require('./fixtures/ios-sdk-fixture');
+      const files = makeFixture(tmpDir);
+      fs.writeFileSync(files.gradle, "group 'com.shield'\nversion '2.6.0'\n\ndependencies {\n    implementation \"com.shield.android:shield-fraud:2.9.1\"\n}\n");
+
+      const result = updateAndroidVersion(files.gradle, '2.10.0', { pluginFiles: files });
+      assert.strictEqual(result.updated, true);
+      assert.strictEqual(result.pluginVersion, '2.7.0');
+      const gradle = fs.readFileSync(files.gradle, 'utf-8');
+      assert.ok(gradle.includes("version '2.7.0'"));
+      assert.ok(gradle.includes('shield-fraud:2.10.0'));
+      assert.match(fs.readFileSync(files.pubspec, 'utf-8'), /^version: 2\.7\.0$/m);
+
+      const { changedFiles } = require('../update-and-run');
+      assert.ok(changedFiles.has(files.pubspec));
+      changedFiles.clear();
+    });
+
     it('should update the iOS SDK through the SPM version setter', async () => {
       const { makeFixture, fakeRun, fakeFetch } = require('./fixtures/ios-sdk-fixture');
       const files = makeFixture(tmpDir);
