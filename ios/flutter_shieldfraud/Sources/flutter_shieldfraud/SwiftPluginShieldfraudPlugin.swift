@@ -1,6 +1,11 @@
 import Flutter
 import ShieldFraud
 
+// Registered directly by Flutter (pluginClass in pubspec.yaml). Swift Package
+// Manager targets cannot mix Objective-C and Swift, so the former Objective-C
+// PluginShieldfraudPlugin shim was removed. Its name is deliberately not reused:
+// an upgraded app may still have the old PluginShieldfraudPlugin.h in its build
+// products, which would clash with a Swift class of the same name.
 public class SwiftPluginShieldfraudPlugin: NSObject, FlutterPlugin {
 
     static var channel: FlutterMethodChannel?

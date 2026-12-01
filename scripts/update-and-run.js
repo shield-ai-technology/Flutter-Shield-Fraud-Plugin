@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn, execSync, spawnSync } = require('child_process');
+const { setIosSdkVersion, bumpPluginVersion, readPluginVersion, FILES: PLUGIN_FILES } = require('./set-ios-sdk-version');
 
 // Default paths relative to workspace root
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -26,6 +27,11 @@ const OUTPUT_JSON_PATH = path.join(EXAMPLE_DIR, 'shield-output.json');
 // Android & iOS package/bundle identifiers
 const ANDROID_PACKAGE_NAME = 'com.example.plugin_shieldfraud_example';
 const IOS_BUNDLE_ID = 'com.example.pluginShieldfraudExample';
+
+// Extra files changed by this run (iOS SDK pins and plugin version files written
+// by setIosSdkVersion). Staged alongside the usual files, and only these, so
+// unrelated local edits in e.g. pubspec.yaml are never staged.
+const changedFiles = new Set();
 
 /**
  * Augment process.env.PATH with common Flutter, Android SDK, and system tool locations
@@ -283,7 +289,13 @@ function parseConfig(options = {}) {
 /**
  * Update Android dependency in build.gradle
  */
-function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion) {
+/**
+ * Update the Shield Android SDK dependency in android/build.gradle. With
+ * `options.pluginFiles`, a higher X.Y.Z SDK version also bumps the plugin
+ * version by the same level (see bumpPluginVersion), counted from
+ * `options.pluginBase` when given.
+ */
+function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion, options = {}) {
   if (!newVersion) return { updated: false, reason: 'No androidVersion specified' };
   if (!fs.existsSync(gradlePath)) {
     throw new Error(`Android build.gradle not found at ${gradlePath}`);
@@ -305,35 +317,36 @@ function updateAndroidVersion(gradlePath = ANDROID_GRADLE_PATH, newVersion) {
 
   const updatedContent = content.replace(depRegex, `$1${newVersion}$4`);
   fs.writeFileSync(gradlePath, updatedContent, 'utf-8');
-  return { updated: true, oldVersion, newVersion, content: updatedContent };
+  const result = { updated: true, oldVersion, newVersion, content: updatedContent };
+  if (options.pluginFiles) {
+    const bump = bumpPluginVersion(oldVersion, newVersion, { files: options.pluginFiles, base: options.pluginBase });
+    bump.written.forEach((file) => changedFiles.add(file));
+    result.previousPlugin = bump.previousPlugin;
+    result.pluginVersion = bump.plugin;
+    result.content = fs.readFileSync(gradlePath, 'utf-8');
+  }
+  return result;
 }
 
 /**
- * Update iOS dependency in *.podspec
+ * Update the ShieldFraud iOS SDK version. From iOS SDK 2.3.0 it ships through
+ * Swift Package Manager only, so the version (plus the SPM release binary URL
+ * and checksum used for CocoaPods apps) is pinned in
+ * ios/flutter_shieldfraud/Package.swift and ios/shield_sdk.rb; see
+ * scripts/set-ios-sdk-version.js. `options` is passed through (for tests).
  */
-function updateIosVersion(podspecPath = IOS_PODSPEC_PATH, newVersion) {
+async function updateIosVersion(newVersion, options = {}) {
   if (!newVersion) return { updated: false, reason: 'No iosVersion specified' };
-  if (!fs.existsSync(podspecPath)) {
-    throw new Error(`Podspec file not found at ${podspecPath}`);
+  const res = await setIosSdkVersion(newVersion, {
+    log: (line) => console.log(`[ShieldUpdate]${line}`),
+    ...options,
+  });
+  if (res.previousSdk === res.sdk) {
+    (res.written || []).forEach((file) => changedFiles.add(file));
+    return { updated: false, oldVersion: res.previousSdk, newVersion, reason: 'Version already matches' };
   }
-
-  const content = fs.readFileSync(podspecPath, 'utf-8');
-  // Matches s.dependency "ShieldFraud", "= 2.0.0" or s.dependency 'ShieldAlpha', '2.0.0'
-  const podRegex = /(s\.dependency\s+["'](Shield[A-Za-z0-9_-]+)["']\s*,\s*["'])(?:=\s*)?([^"']+)(["'])/;
-  const match = content.match(podRegex);
-
-  if (!match) {
-    return { updated: false, reason: 'Shield iOS pod dependency pattern not found' };
-  }
-
-  const oldVersion = match[3].trim();
-  if (oldVersion === newVersion) {
-    return { updated: false, oldVersion, newVersion, reason: 'Version already matches' };
-  }
-
-  const updatedContent = content.replace(podRegex, `$1= ${newVersion}$4`);
-  fs.writeFileSync(podspecPath, updatedContent, 'utf-8');
-  return { updated: true, oldVersion, newVersion, content: updatedContent };
+  (res.written || []).forEach((file) => changedFiles.add(file));
+  return { updated: true, oldVersion: res.previousSdk, newVersion, pluginVersion: res.plugin, written: res.written };
 }
 
 /**
@@ -846,7 +859,9 @@ function saveVerificationResult(resultData, outputJsonPath = OUTPUT_JSON_PATH, e
 
   // Stage updated files in git (without commit or push). Note: shield-output.json is git-ignored.
   try {
-    exec(`git add ${ANDROID_GRADLE_PATH} ${IOS_PODSPEC_PATH} ${CONFIG_PATH}`, {
+    // Plus any iOS SDK / plugin version files this run actually changed.
+    const files = [...new Set([ANDROID_GRADLE_PATH, IOS_PODSPEC_PATH, CONFIG_PATH, ...changedFiles])];
+    exec(`git add ${files.map((file) => JSON.stringify(file)).join(' ')}`, {
       cwd: ROOT_DIR,
       stdio: 'ignore',
       env,
@@ -1105,13 +1120,23 @@ async function main() {
     resetOutputJson(OUTPUT_JSON_PATH);
   }
 
+  // Plugin version before this run; Android and iOS SDK changes both bump from it,
+  // so changing both bumps the plugin once.
+  const pluginBase = readPluginVersion(PLUGIN_FILES).previous;
+
   // 2. Apply Android version update
   if (config.androidVersion) {
     console.log(`[ShieldUpdate] Updating Android dependency version to ${config.androidVersion}...`);
     if (!config.isDryRun) {
-      const res = updateAndroidVersion(ANDROID_GRADLE_PATH, config.androidVersion);
+      const res = updateAndroidVersion(ANDROID_GRADLE_PATH, config.androidVersion, {
+        pluginFiles: PLUGIN_FILES,
+        pluginBase,
+      });
       if (res.updated) {
         console.log(`[ShieldUpdate] Updated Android build.gradle (${res.oldVersion} -> ${res.newVersion})`);
+        if (res.pluginVersion !== res.previousPlugin) {
+          console.log(`[ShieldUpdate] Plugin version ${res.previousPlugin} -> ${res.pluginVersion}. Add a CHANGELOG.md entry.`);
+        }
       } else {
         console.log(`[ShieldUpdate] Android build.gradle: ${res.reason}`);
       }
@@ -1122,20 +1147,20 @@ async function main() {
 
   // 3. Apply iOS version update & delete Podfile.lock
   if (config.iosVersion) {
-    console.log(`[ShieldUpdate] Updating iOS pod dependency version to ${config.iosVersion}...`);
+    console.log(`[ShieldUpdate] Setting ShieldFraud iOS SDK (Swift Package Manager) to ${config.iosVersion}...`);
     if (!config.isDryRun) {
-      const res = updateIosVersion(IOS_PODSPEC_PATH, config.iosVersion);
+      const res = await updateIosVersion(config.iosVersion, { pluginBase });
       if (res.updated) {
-        console.log(`[ShieldUpdate] Updated iOS podspec (${res.oldVersion} -> ${res.newVersion})`);
+        console.log(`[ShieldUpdate] Updated iOS SDK (${res.oldVersion} -> ${res.newVersion})`);
       } else {
-        console.log(`[ShieldUpdate] iOS podspec: ${res.reason}`);
+        console.log(`[ShieldUpdate] iOS SDK: ${res.reason}`);
       }
       const lockRes = cleanPodfileLock(PODFILE_LOCK_PATH);
       if (lockRes.deleted) {
         console.log(`[ShieldUpdate] Deleted ${lockRes.path} for fresh CocoaPods resolution.`);
       }
     } else {
-      console.log(`[ShieldUpdate] [Dry-Run] Skipped iOS podspec update and Podfile.lock deletion.`);
+      console.log(`[ShieldUpdate] [Dry-Run] Skipped iOS SDK update and Podfile.lock deletion.`);
     }
   }
 
@@ -1176,6 +1201,7 @@ module.exports = {
   parseConfig,
   updateAndroidVersion,
   updateIosVersion,
+  changedFiles,
   cleanPodfileLock,
   parseSimctlDevices,
   discoverIosDevice,
