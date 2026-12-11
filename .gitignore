@@ -30,3 +30,10 @@ shield-output.json
 !.env.example
 *.lock
 .env.example
+
+# ShieldFraud SDK cached by ios/shield_sdk.rb for CocoaPods apps
+/ios/Frameworks/
+# Swift Package Manager build output
+/ios/flutter_shieldfraud/.build/
+/ios/flutter_shieldfraud/.swiftpm/
+/ios/.shieldfraud.lock

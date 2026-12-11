@@ -33,7 +33,7 @@ flutter:
         package: com.shield.android.flutter.plugin_shieldfraud
         pluginClass: PluginShieldfraudPlugin
       ios:
-        pluginClass: PluginShieldfraudPlugin
+        pluginClass: SwiftPluginShieldfraudPlugin
 
   # To add assets to your plugin package, add an assets section, like this:
   # assets:
