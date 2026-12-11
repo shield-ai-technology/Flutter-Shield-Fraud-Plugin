@@ -6,7 +6,7 @@ import PackageDescription
 // Native ShieldFraud iOS SDK version. From 2.3.0 the SDK is published through
 // Swift Package Manager only. Keep in sync with ios/shield_sdk.rb (CocoaPods)
 // and shield-config.json; use `node scripts/set-ios-sdk-version.js <version>`.
-let shieldFraudVersion: Version = "2.2.0"
+let shieldFraudVersion: Version = "2.3.0"
 
 // Used when the app has Flutter's Swift Package Manager integration enabled
 // (the default from Flutter 3.44). `FlutterFramework` is provided by Flutter

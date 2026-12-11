@@ -19,9 +19,9 @@ require 'tmpdir'
 
 # Namespaced so that nothing leaks into CocoaPods' global scope.
 module ShieldFraudSDK
-  VERSION = '2.2.0'.freeze
-  URL = 'https://s3.amazonaws.com/cashshield-sdk/shield-ios-swift-2-2-0.zip'.freeze
-  CHECKSUM = 'c1930f7f0ffc1091e153d76c54c5bd80814ee768968d9c4cf1a42b083e08f59b'.freeze
+  VERSION = '2.3.0'.freeze
+  URL = 'https://s3.amazonaws.com/cashshield-sdk/shield-ios-swift-2-3-0.zip'.freeze
+  CHECKSUM = 'c384740ab1d32c858904e18ab6acea8f2511ffcf81742b3cb03ef6951009aa5d'.freeze
 
   # Cache directory, relative to this file (and the podspec). Each SDK version
   # gets its own subdirectory, so an SDK change never replaces a framework that
