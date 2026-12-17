@@ -1,10 +1,8 @@
-### Unreleased
+### 3.0.0
 
-- iOS: resolve the native ShieldFraud SDK through Swift Package Manager. From iOS SDK 2.3.0, ShieldFraud is no longer published to CocoaPods.
-  - Adds `ios/flutter_shieldfraud/Package.swift` for Flutter's Swift Package Manager integration (Flutter 3.41+).
-  - CocoaPods apps keep working without Podfile changes: the podspec vendors the checksum-verified binary from the `shieldfraud-spm` release instead of depending on the `ShieldFraud` pod.
-  - The iOS plugin class is now `SwiftPluginShieldfraudPlugin`; the Objective-C `PluginShieldfraudPlugin` wrapper was removed.
-  - Adds `scripts/set-ios-sdk-version.js` to update the iOS SDK version in all places it is pinned.
+- Bump native iOS version to 2.3.0
+- Bump native Android version to 2.10.2
+- iOS: resolve the native ShieldFraud SDK through Swift Package Manager.
 
 ### 2.6.0
 

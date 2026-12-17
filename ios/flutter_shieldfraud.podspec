@@ -9,7 +9,7 @@ require File.join(__dir__, 'shield_sdk')
 
 Pod::Spec.new do |s|
   s.name             = 'flutter_shieldfraud'
-  s.version          = '2.6.0'
+  s.version          = '3.0.0'
   s.summary          = 'flutter plugin for Shield SDK'
   s.description      = <<-DESC
 A new flutter plugin project.
